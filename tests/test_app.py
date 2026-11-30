@@ -344,5 +344,36 @@ class TestLiveStatusBanner(unittest.TestCase):
             self.assertIn("#fdeded", md_sim)
 
 
+class TestConfigSecrets(unittest.TestCase):
+    def test_env_takes_precedence_over_secrets(self):
+        with mock.patch.dict(app.os.environ, {"AI_API_KEY": "from-env"}, clear=False), \
+             mock.patch.object(app.st, "secrets", {"AI_API_KEY": "from-secrets"}):
+            self.assertEqual(app._get_config("AI_API_KEY", ""), "from-env")
+
+    def test_reads_st_secrets_when_missing_from_env(self):
+        with mock.patch.dict(app.os.environ, {}, clear=True), \
+             mock.patch.object(app.st, "secrets", {
+                 "AI_BASE_URL": "https://example.test/v1",
+                 "AI_MODEL": "test-model",
+                 "AI_API_KEY": "secret-key",
+             }):
+            self.assertEqual(app._get_config("AI_BASE_URL", "default"), "https://example.test/v1")
+            self.assertEqual(app._get_config("AI_MODEL", "default"), "test-model")
+            self.assertEqual(app._get_config("AI_API_KEY", ""), "secret-key")
+
+    def test_missing_secrets_file_does_not_crash(self):
+        class BrokenSecrets:
+            def get(self, key, default=None):
+                raise FileNotFoundError("No secrets.toml found")
+
+        with mock.patch.dict(app.os.environ, {}, clear=True), \
+             mock.patch.object(app.st, "secrets", BrokenSecrets()):
+            self.assertEqual(
+                app._get_config("AI_BASE_URL", "https://api.groq.com/openai/v1"),
+                "https://api.groq.com/openai/v1",
+            )
+            self.assertEqual(app._get_config("AI_API_KEY", ""), "")
+
+
 if __name__ == "__main__":
     unittest.main()
