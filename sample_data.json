@@ -1,0 +1,40 @@
+{
+  "_note": "SAMPLE DATA - not official. Zones, coordinates and shelters are approximations for demo purposes only. Always confirm with Miami-Dade Emergency Management or call 311.",
+  "zips": {
+    "33139": {
+      "city": "Miami Beach",
+      "zone": "A",
+      "lat": 25.7907,
+      "lon": -80.1300,
+      "shelters": ["Miami Beach Senior High School (SAMPLE)", "Norman S. Edelcup/Sibert K-8 (SAMPLE)"]
+    },
+    "33141": {
+      "city": "North Miami Beach / Surfside area",
+      "zone": "A",
+      "lat": 25.8907,
+      "lon": -80.1256,
+      "shelters": ["North Miami Beach Senior High (SAMPLE)"]
+    },
+    "33149": {
+      "city": "Key Biscayne",
+      "zone": "A",
+      "lat": 25.6896,
+      "lon": -80.1553,
+      "shelters": ["Key Biscayne K-8 Center (SAMPLE)"]
+    },
+    "33155": {
+      "city": "Southwest Miami",
+      "zone": "C",
+      "lat": 25.7282,
+      "lon": -80.2940,
+      "shelters": ["Miami Senior High School (SAMPLE)", "Coral Gables Senior High (SAMPLE)"]
+    },
+    "33125": {
+      "city": "Little Havana / Allapattah",
+      "zone": "C",
+      "lat": 25.7856,
+      "lon": -80.2360,
+      "shelters": ["Miami Jackson Senior High (SAMPLE)"]
+    }
+  }
+}
