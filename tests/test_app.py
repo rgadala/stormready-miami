@@ -1,0 +1,160 @@
+import json
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+import app  # noqa: E402
+
+
+class TestDemoPlan(unittest.TestCase):
+    def test_sample_data_has_5_zips(self):
+        zips = app.DATA["zips"]
+        self.assertEqual(len(zips), 5)
+        for z, info in zips.items():
+            self.assertIn("zone", info)
+            self.assertIn("lat", info)
+            self.assertIn("shelters", info)
+
+    def test_all_languages_render(self):
+        for lang in ("en", "es", "ht"):
+            plan = app.build_demo_plan("33139", ["medications"], lang)
+            for key in ("your_risk", "hours72", "hours24", "evacuate", "who"):
+                self.assertTrue(plan[key], f"{lang}/{key} empty")
+
+    def test_eeap_tip_for_medical_equipment(self):
+        tips = app.county_tips(["medical_equipment"], "en")
+        self.assertTrue(any("305-513-7700" in tip for tip in tips))
+
+    def test_eeap_tip_for_no_car_and_mobility(self):
+        for need in ("no_car", "mobility"):
+            tips = app.county_tips([need], "en")
+            self.assertTrue(any("EEAP" in tip for tip in tips))
+
+    def test_pet_tip(self):
+        tips = app.county_tips(["pets"], "en")
+        self.assertTrue(any("pet-friendly" in tip for tip in tips))
+        self.assertTrue(any("mascotas" in tip for tip in app.county_tips(["pets"], "es")))
+        self.assertTrue(any("zannimo" in tip for tip in app.county_tips(["pets"], "ht")))
+
+    def test_medication_tip(self):
+        tips = app.county_tips(["medications"], "en")
+        self.assertTrue(any("refrigerate" in tip for tip in tips))
+
+    def test_no_triggered_needs_still_shows_zone_tip(self):
+        tips = app.county_tips([], "en")
+        self.assertEqual(len(tips), 1)
+        self.assertIn("zone", tips[0].lower())
+
+    def test_meds_section_only_when_needed(self):
+        plan_no = app.build_demo_plan("33125", [], "en")
+        self.assertEqual(plan_no["meds"], [])
+        plan_yes = app.build_demo_plan("33125", ["medications"], "en")
+        self.assertTrue(plan_yes["meds"])
+
+    def test_footer_all_langs(self):
+        for lang in app.FOOTER:
+            self.assertIn("311", app.FOOTER[lang])
+
+
+class TestAIFallback(unittest.TestCase):
+    def test_missing_key_returns_none(self):
+        with mock.patch.object(app, "AI_API_KEY", ""):
+            self.assertIsNone(app.generate_plan_with_ai("33139", ["pets"], "en"))
+
+    def test_any_error_returns_none_not_raise(self):
+        def boom(messages):
+            raise RuntimeError("429 rate limit")
+        with mock.patch.object(app, "AI_API_KEY", "k"), mock.patch.object(app, "ai_chat", boom):
+            self.assertIsNone(app.generate_plan_with_ai("33139", [], "en"))
+
+    def test_bad_json_returns_none(self):
+        with mock.patch.object(app, "AI_API_KEY", "k"), \
+             mock.patch.object(app, "ai_chat", lambda m: "not json"):
+            self.assertIsNone(app.generate_plan_with_ai("33139", [], "en"))
+
+    def test_valid_ai_json_accepted(self):
+        plan = {"your_risk": ["a"], "hours72": ["b"], "hours24": ["c"],
+                "meds": [], "evacuate": ["d"], "who": ["e"]}
+        with mock.patch.object(app, "AI_API_KEY", "k"), \
+             mock.patch.object(app, "ai_chat", lambda m: json.dumps(plan)):
+            self.assertEqual(app.generate_plan_with_ai("33139", [], "en"), plan)
+
+    def test_personalize_alert_falls_back_to_demo(self):
+        def boom(messages):
+            raise RuntimeError("timeout")
+        with mock.patch.object(app, "AI_API_KEY", "k"), mock.patch.object(app, "ai_chat", boom):
+            msg = app.personalize_alert(app.SIMULATED_WARNING, ["pets"], "es", "33139")
+        self.assertIn("305-513-7700", msg)
+
+
+class TestAlerts(unittest.TestCase):
+    def test_hurricane_event_filter(self):
+        self.assertIn("Hurricane Warning", app.HURRICANE_EVENTS)
+        self.assertNotIn("Flood Warning", app.HURRICANE_EVENTS)
+
+    def test_nws_alerts_filter_and_null_instruction(self):
+        payload = {"features": [
+            {"properties": {"event": "Flood Warning", "headline": "x"}},
+            {"properties": {"event": "Hurricane Warning", "headline": "y",
+                            "instruction": None}},
+        ]}
+        with mock.patch.object(app.requests, "get") as g:
+            g.return_value.json.return_value = payload
+            g.return_value.raise_for_status = lambda: None
+            alerts, err = app.fetch_nws_alerts(25.7, -80.1)
+        self.assertIsNone(err)
+        self.assertEqual([a["event"] for a in alerts], ["Hurricane Warning"])
+
+    def test_nws_error_returns_empty_not_raise(self):
+        with mock.patch.object(app.requests, "get", side_effect=RuntimeError("down")):
+            alerts, err = app.fetch_nws_alerts(25.7, -80.1)
+        self.assertEqual(alerts, [])
+        self.assertTrue(err)
+
+    def test_nhc_atlantic_filter_and_empty(self):
+        with mock.patch.object(app.requests, "get") as g:
+            g.return_value.json.return_value = {"activeStorms": [
+                {"id": "al052026", "name": "Esperanza", "classification": "HU"},
+                {"id": "ep032026", "name": "Pacific Storm", "classification": "TS"},
+            ]}
+            g.return_value.raise_for_status = lambda: None
+            storms, err = app.fetch_nhc_storms()
+        self.assertEqual([s["name"] for s in storms], ["Esperanza"])
+
+        with mock.patch.object(app.requests, "get") as g:
+            g.return_value.json.return_value = {"activeStorms": []}
+            g.return_value.raise_for_status = lambda: None
+            storms, err = app.fetch_nhc_storms()
+        self.assertEqual(storms, [])
+        self.assertIsNone(err)
+
+    def test_simulated_warning_shape(self):
+        for k in ("event", "headline", "severity", "description", "instruction", "areaDesc"):
+            self.assertIn(k, app.SIMULATED_WARNING)
+        self.assertIn("36", app.SIMULATED_WARNING["description"])
+
+
+class TestEmail(unittest.TestCase):
+    def test_mailto_link_encodes(self):
+        link = app.mailto_link("a@b.com", "Hurricane! Warning", "line1\nline2")
+        self.assertTrue(link.startswith("mailto:a@b.com?"))
+        self.assertIn("Hurricane%21", link)
+
+    def test_smtp_unconfigured_falls_back(self):
+        with mock.patch.object(app, "SMTP_USER", ""), mock.patch.object(app, "SMTP_APP_PASSWORD", ""):
+            self.assertFalse(app.smtp_configured())
+
+
+class TestFamilySummary(unittest.TestCase):
+    def test_under_300_chars_all_langs(self):
+        for lang in ("en", "es", "ht"):
+            s = app.family_summary("33139", lang, alert=app.SIMULATED_WARNING)
+            self.assertLessEqual(len(s), 300)
+            self.assertIn("311", s)
+
+
+if __name__ == "__main__":
+    unittest.main()
