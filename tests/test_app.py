@@ -169,5 +169,180 @@ class TestFamilySummary(unittest.TestCase):
             self.assertIn("311", s)
 
 
+class TestLiveStatusBanner(unittest.TestCase):
+    def _mock_responses(self, nws_payload=None, nhc_payload=None,
+                        nws_err=None, nhc_err=None):
+        def fake_get(url, **kwargs):
+            if "api.weather.gov" in url:
+                if nws_err:
+                    raise nws_err
+                resp = mock.MagicMock()
+                resp.raise_for_status = lambda: None
+                resp.json.return_value = nws_payload
+                return resp
+            if "nhc.noaa.gov" in url:
+                if nhc_err:
+                    raise nhc_err
+                resp = mock.MagicMock()
+                resp.raise_for_status = lambda: None
+                resp.json.return_value = nhc_payload
+                return resp
+            raise AssertionError(f"Unexpected URL: {url}")
+        return fake_get
+
+    def test_green_state_all_languages(self):
+        fake = self._mock_responses(
+            nws_payload={"features": []},
+            nhc_payload={"activeStorms": []},
+        )
+        with mock.patch.object(app.requests, "get", side_effect=fake):
+            status = app.fetch_live_status(25.7907, -80.1300)
+        for lang, expected_phrase in (
+            ("en", "No active storms or warnings for 33139"),
+            ("es", "No hay tormentas ni avisos activos para 33139"),
+            ("ht", "Pa gen siklòn ni avètisman aktif pou 33139"),
+        ):
+            b = app.build_banner_state(
+                "33139", lang, status["alerts"], status["alert_err"],
+                status["storms"], status["storm_err"], "4:15 PM",
+            )
+            self.assertEqual(b["level"], "green")
+            self.assertEqual(b["title"], expected_phrase)
+            self.assertIn("4:15 PM ET", b["meta"])
+            self.assertIn("api.weather.gov", b["meta"])
+
+    def test_yellow_state_active_atlantic_storm_only(self):
+        fake = self._mock_responses(
+            nws_payload={"features": []},
+            nhc_payload={"activeStorms": [
+                {
+                    "id": "ep042026",
+                    "binNumber": "EP4",
+                    "name": "PacificOnly",
+                    "classification": "HU",
+                    "intensity": "90",
+                    "lastUpdate": "2026-09-14T15:00:00.000Z",
+                },
+                {
+                    "id": "al052026",
+                    "binNumber": "AT5",
+                    "name": "Esperanza",
+                    "classification": "HU",
+                    "intensity": "85",
+                    "lastUpdate": "2026-09-14T15:00:00.000Z",
+                },
+            ]},
+        )
+        with mock.patch.object(app.requests, "get", side_effect=fake):
+            status = app.fetch_live_status(25.7907, -80.1300)
+        b_en = app.build_banner_state(
+            "33139", "en", status["alerts"], status["alert_err"],
+            status["storms"], status["storm_err"], "4:15 PM",
+        )
+        self.assertEqual(b_en["level"], "yellow")
+        self.assertIn("Hurricane", b_en["body"])
+        self.assertIn("Esperanza", b_en["body"])
+        self.assertNotIn("PacificOnly", b_en["body"])
+        self.assertIn("85 kt", b_en["body"])
+        self.assertIn("ET", b_en["body"])
+        self.assertIn("nhc.noaa.gov", b_en["meta"])
+
+        b_es = app.build_banner_state(
+            "33139", "es", status["alerts"], status["alert_err"],
+            status["storms"], status["storm_err"], "4:15 PM",
+        )
+        self.assertIn("Huracán", b_es["body"])
+
+        b_ht = app.build_banner_state(
+            "33139", "ht", status["alerts"], status["alert_err"],
+            status["storms"], status["storm_err"], "4:15 PM",
+        )
+        self.assertIn("Siklòn", b_ht["body"])
+
+    def test_red_state_nws_warning_headline_and_instruction(self):
+        fake = self._mock_responses(
+            nws_payload={"features": [
+                {"properties": {
+                    "event": "Storm Surge Warning",
+                    "headline": "Storm Surge Warning issued for Miami-Dade Coastal Zones",
+                    "instruction": "Move to higher ground immediately.",
+                }},
+            ]},
+            nhc_payload={"activeStorms": []},
+        )
+        with mock.patch.object(app.requests, "get", side_effect=fake):
+            status = app.fetch_live_status(25.7907, -80.1300)
+        b = app.build_banner_state(
+            "33139", "en", status["alerts"], status["alert_err"],
+            status["storms"], status["storm_err"], "4:15 PM",
+        )
+        self.assertEqual(b["level"], "red")
+        self.assertFalse(b["simulated"])
+        self.assertIn("Storm Surge Warning", b["title"])
+        self.assertIn("Storm Surge Warning issued for Miami-Dade Coastal Zones", b["body"])
+        self.assertIn("Move to higher ground immediately.", b["body"])
+        self.assertIn("api.weather.gov", b["meta"])
+
+    def test_red_state_null_instruction_falls_back_safely(self):
+        b = app.build_banner_state(
+            "33139", "en",
+            [{"event": "Tropical Storm Warning", "headline": "TS Warning", "instruction": None}],
+            None, [], None, "4:15 PM",
+        )
+        self.assertEqual(b["level"], "red")
+        self.assertIn("311", b["body"])
+
+    def test_gray_state_on_fetch_failure_never_crashes(self):
+        fake = self._mock_responses(
+            nws_err=RuntimeError("NWS timeout"),
+            nhc_err=RuntimeError("NHC timeout"),
+        )
+        with mock.patch.object(app.requests, "get", side_effect=fake):
+            status = app.fetch_live_status(25.7907, -80.1300)
+        for lang in ("en", "es", "ht"):
+            b = app.build_banner_state(
+                "33139", lang, status["alerts"], status["alert_err"],
+                status["storms"], status["storm_err"], "4:15 PM",
+            )
+            self.assertEqual(b["level"], "gray")
+            self.assertIn("weather.gov", b["title"])
+            self.assertIn("4:15 PM ET", b["meta"])
+
+    def test_simulated_override_forces_red_and_simulated_label(self):
+        for lang, marker in (("en", "SIMULATED"), ("es", "SIMULADO"), ("ht", "SIMILE")):
+            b = app.build_banner_state(
+                "33139", lang, [], None, [], None, "4:15 PM", simulated=True,
+            )
+            self.assertEqual(b["level"], "red")
+            self.assertTrue(b["simulated"])
+            self.assertIn(marker, b["title"])
+            self.assertIn("SIMULATED", b["meta"])
+            self.assertIn("4:15 PM ET", b["meta"])
+
+    def test_streamlit_ui_renders_banner_and_simulation_override(self):
+        from streamlit.testing.v1 import AppTest
+
+        fake = self._mock_responses(
+            nws_payload={"features": []},
+            nhc_payload={"activeStorms": []},
+        )
+        with mock.patch.object(app.requests, "get", side_effect=fake):
+            at = AppTest.from_file(str(Path(__file__).parent.parent / "app.py"))
+            at.run(timeout=15)
+            self.assertFalse(at.exception)
+            md_text = "\n".join(m.value for m in at.markdown)
+            cap_text = "\n".join(c.value for c in at.caption)
+            self.assertIn("No active storms or warnings for 33139", md_text)
+            self.assertIn("Last checked", cap_text)
+            self.assertIn("ET", cap_text)
+
+            # Turn on Simulate hurricane warning -> top banner turns red & SIMULATED
+            at.button(key="simulate").click().run(timeout=15)
+            self.assertFalse(at.exception)
+            md_sim = "\n".join(m.value for m in at.markdown)
+            self.assertIn("SIMULATED", md_sim)
+            self.assertIn("#fdeded", md_sim)
+
+
 if __name__ == "__main__":
     unittest.main()
