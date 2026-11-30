@@ -86,8 +86,21 @@ class TestAIFallback(unittest.TestCase):
         def boom(messages):
             raise RuntimeError("timeout")
         with mock.patch.object(app, "AI_API_KEY", "k"), mock.patch.object(app, "ai_chat", boom):
-            msg = app.personalize_alert(app.SIMULATED_WARNING, ["pets"], "es", "33139")
+            msg = app.personalize_alert(app.SIMULATED_WARNING, ["pets"], "es", "33139", use_ai=True)
         self.assertIn("305-513-7700", msg)
+
+    def test_personalize_alert_respects_demo_mode(self):
+        with mock.patch.object(app, "AI_API_KEY", "k"), \
+             mock.patch.object(app, "ai_chat", side_effect=AssertionError("should not call AI")):
+            msg = app.personalize_alert(app.SIMULATED_WARNING, ["pets"], "en", "33139", use_ai=False)
+        self.assertIn("Hurricane Warning", msg)
+        self.assertIn("pet-friendly", msg)
+
+    def test_demo_plan_tailors_to_pets_and_kids(self):
+        plan_jean = app.build_demo_plan("33141", ["young_kids", "pets"], "ht")
+        evac_text = " ".join(plan_jean["evacuate"])
+        self.assertIn("rabi", evac_text)
+        self.assertIn("kouchèt", evac_text)
 
 
 class TestAlerts(unittest.TestCase):

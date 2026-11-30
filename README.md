@@ -13,8 +13,11 @@ Personalized, plain-language, multilingual hurricane readiness plans and live we
 
 ## How to run
 ```bash
+cd ~/dev/stormready-miami
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env   # optional: add your own keys (never commit .env)
+test -e .env || cp .env.example .env   # never overwrite existing keys
 streamlit run app.py
 ```
 Runs locally at http://localhost:8501.
@@ -23,7 +26,7 @@ Runs locally at http://localhost:8501.
 | Variable | Purpose |
 |---|---|
 | `AI_BASE_URL` | OpenAI-compatible endpoint (default: Groq `https://api.groq.com/openai/v1`) |
-| `AI_MODEL` | default `llama-3.3-70b-versatile` |
+| `AI_MODEL` | default `openai/gpt-oss-120b` |
 | `AI_API_KEY` | your Groq API key |
 | `SMTP_USER` / `SMTP_APP_PASSWORD` | Gmail address + app password for "Email me this alert" (falls back to preview + mailto link if unset) |
 
